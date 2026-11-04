@@ -1,0 +1,13 @@
+# Copyright (c) 2026 Bert Outtier
+# SPDX-License-Identifier: Apache-2.0
+
+# The CH32V407 and CH32V467 are built around the QingKe V3V core
+# (RV32IMAC with the vector extension, no FPU).
+config SOC_SERIES_QINGKE_V3V
+	bool
+	select SOC_FAMILY_CH32V
+
+config SOC_SERIES
+	default "qingke_v3v" if SOC_SERIES_QINGKE_V3V
+
+rsource "Kconfig.soc.*"
