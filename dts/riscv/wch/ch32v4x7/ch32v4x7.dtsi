@@ -363,17 +363,15 @@
 			status = "disabled";
 		};
 
-		/* Channels 8-13 use a different register stride and are not
-		 * described yet.
-		 */
 		dma1: dma@40020000 {
 			compatible = "wch,wch-dma";
-			reg = <0x40020000 0x90>;
+			reg = <0x40020000 0xf8>;
 			clocks = <&rcc CH32V4X7_CLOCK_DMA1>;
 			#dma-cells = <1>;
 			interrupt-parent = <&pfic>;
-			interrupts = <27>, <28>, <29>, <30>, <31>, <32>, <33>;
-			dma-channels = <7>;
+			interrupts = <27>, <28>, <29>, <30>, <31>, <32>, <33>, <90>,
+				     <91>, <92>, <93>, <94>, <95>;
+			dma-channels = <13>;
 			status = "disabled";
 		};
 
@@ -401,19 +399,28 @@
 			};
 		};
 
-		/* The CH32V4x7 flash controller (4 KiB sectors, clock divider) is
-		 * not compatible with the existing CH32V flash driver yet.
+		/*
+		 * Code runs from the flash alias at 0x00000000, while programming
+		 * and erasing go through 0x08000000 like in the WCH SDK. Erase is
+		 * by 4 KiB sector and programming by 256-byte page.
+		 *
+		 * TODO: the erased value is assumed to match the CH32V20x/30x
+		 * (0xe339); verify by reading back an erased sector.
 		 */
 		flash: flash-controller@40022000 {
-			compatible = "wch,ch32v4x7-flash-controller";
+			compatible = "wch,ch32v-flash-controller";
 			reg = <0x40022000 0x400>;
 			ranges;
+			erase-value = <0xe339>;
+			program-address = <0x08000000>;
 			#address-cells = <1>;
 			#size-cells = <1>;
 
 			flash0: flash@0 {
 				compatible = "soc-nv-flash";
 				reg = <0x00000000 DT_SIZE_K(512)>;
+				erase-block-size = <DT_SIZE_K(4)>;
+				write-block-size = <256>;
 			};
 		};
 
