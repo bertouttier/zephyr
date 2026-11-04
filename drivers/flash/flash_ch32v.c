@@ -23,7 +23,11 @@
 #ifndef FLASH_CTLR_PAGE_FTPG
 #define FLASH_CTLR_PAGE_FTPG FLASH_CTLR_PAGE_PG
 #endif
-#ifndef FLASH_CTLR_PAGE_FTER
+/*
+ * Parts without a fast page erase (e.g. the CH32V4x7) erase in sectors using the
+ * standard PER command instead.
+ */
+#if !defined(FLASH_CTLR_PAGE_FTER) && defined(FLASH_CTLR_PAGE_ER)
 #define FLASH_CTLR_PAGE_FTER FLASH_CTLR_PAGE_ER
 #endif
 #ifndef FLASH_CTLR_FLOCK
@@ -36,6 +40,8 @@
 struct flash_ch32v_config {
 	FLASH_TypeDef *regs;
 	uint8_t *base_addr;
+	/* Address through which the flash is programmed and erased */
+	uint8_t *prog_addr;
 	size_t size;
 	uint8_t erase_block_shift;
 	uint8_t write_block_shift;
@@ -132,7 +138,7 @@ static int flash_ch32v_write(const struct device *dev, off_t offset, const void 
 	 * internal buffer. The following code uses `BUF_LOAD` to detect which method to use.
 	 */
 	for (size_t p = 0; p < len; p += write_block_size) {
-		uint8_t *page_addr = config->base_addr + offset + p;
+		uint8_t *page_addr = config->prog_addr + offset + p;
 #ifdef FLASH_CTLR_BUF_LOAD
 		/* Clear the internal buffer */
 		regs->CTLR |= FLASH_CTLR_BUF_RST;
@@ -202,11 +208,16 @@ static int flash_ch32v_erase(const struct device *dev, off_t offset, size_t size
 		goto out;
 	}
 
+#ifdef FLASH_CTLR_PAGE_FTER
 	/* Enable fast erase mode */
 	regs->CTLR |= FLASH_CTLR_PAGE_FTER;
+#endif
 
 	for (off_t addr = offset; addr < offset + size; addr += erase_block_size) {
-		regs->ADDR = (uint32_t)(config->base_addr + addr);
+#ifndef FLASH_CTLR_PAGE_FTER
+		regs->CTLR |= FLASH_CTLR_PER;
+#endif
+		regs->ADDR = (uint32_t)(config->prog_addr + addr);
 		regs->CTLR |= FLASH_CTLR_STRT;
 
 		rc = flash_ch32v_wait_busy(regs);
@@ -217,7 +228,9 @@ static int flash_ch32v_erase(const struct device *dev, off_t offset, size_t size
 	}
 
 out:
+#ifdef FLASH_CTLR_PAGE_FTER
 	regs->CTLR &= ~FLASH_CTLR_PAGE_FTER;
+#endif
 	flash_ch32v_lock(regs);
 	return rc;
 }
@@ -284,6 +297,8 @@ static int flash_ch32v_init(const struct device *dev)
 	static const struct flash_ch32v_config flash_ch32v_##idx##_config = {                      \
 		.regs = (FLASH_TypeDef *)DT_INST_REG_ADDR(idx),                                    \
 		.base_addr = (uint8_t *)DT_REG_ADDR(DT_INST(idx, soc_nv_flash)),                   \
+		.prog_addr = (uint8_t *)DT_INST_PROP_OR(idx, program_address,                      \
+							DT_REG_ADDR(DT_INST(idx, soc_nv_flash))),  \
 		.size = DT_REG_SIZE(DT_INST(idx, soc_nv_flash)),                                   \
 		.erase_block_shift =                                                               \
 			LOG2(DT_PROP(SOC_NV_FLASH_CHILD_NODE(idx), erase_block_size)),             \

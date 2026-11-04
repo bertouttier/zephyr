@@ -11,3 +11,11 @@ properties:
     description: >
       Value of each uint16_t in an erased page. This is 0xFFFF on
       the CH32V003 and CH32V00X and 0xE339 on the CH32V20x and 30x.
+
+  program-address:
+    type: int
+    description: >
+      Address of the flash through which it is programmed and erased, when
+      that differs from the address of the soc-nv-flash child node. The
+      CH32V4x7 executes from the flash alias at 0x00000000 but must be
+      programmed through 0x08000000.
