@@ -5,7 +5,7 @@ description: |
   WCH DMA controller
 
   The WCH DMA controller is a general-purpose direct memory access controller
-  featuring between 7 and 11 independent channels.
+  featuring between 7 and 13 independent channels.
   Every channel is capable of memory-to-memory, memory-to-peripheral, and
   peripheral-to-memory access.
 

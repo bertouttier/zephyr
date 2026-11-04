@@ -10,8 +10,19 @@
 
 #include <hal_ch32fun.h>
 
-#define DMA_WCH_MAX_CHAN      11
-#define DMA_WCH_MAX_CHAN_BASE 8
+#define DMA_WCH_MAX_CHAN      13
+/* Channels from this index on use the extended flag register (DMAx_EXTEN) */
+#define DMA_WCH_MAX_CHAN_BASE 7
+
+/*
+ * Channels 1-7 are spaced 0x14 bytes apart starting at offset 0x08. Channels 8
+ * and up are packed 0x10 bytes apart starting at offset 0x90, and are followed
+ * by the extended INTFR/INTFCR pair.
+ */
+#define DMA_WCH_CHAN_OFFSET(ch)                                                                    \
+	(((ch) < DMA_WCH_MAX_CHAN_BASE) ? (0x08 + 0x14 * (ch))                                     \
+					: (0x90 + 0x10 * ((ch) - DMA_WCH_MAX_CHAN_BASE)))
+#define DMA_WCH_EXT_OFFSET(num_channels) DMA_WCH_CHAN_OFFSET(num_channels)
 
 #define DMA_WCH_AIF        (DMA_GIF1 | DMA_TCIF1 | DMA_HTIF1 | DMA_TEIF1)
 #define DMA_WCH_IF_OFF(ch) (4 * (ch))
@@ -22,22 +33,31 @@ struct dma_wch_chan_regs {
 	volatile uint32_t CNTR;
 	volatile uint32_t PADDR;
 	volatile uint32_t MADDR;
-	volatile uint32_t reserved1;
-};
-
-struct dma_wch_regs {
-	DMA_TypeDef base;
-	struct dma_wch_chan_regs channels[DMA_WCH_MAX_CHAN];
-	DMA_TypeDef ext;
 };
 
 struct dma_wch_config {
-	struct dma_wch_regs *regs;
+	uintptr_t base;
 	uint32_t num_channels;
 	const struct device *clock_dev;
 	uint8_t clock_id;
 	void (*irq_config_func)(const struct device *dev);
 };
+
+static inline DMA_TypeDef *dma_wch_base(const struct dma_wch_config *config)
+{
+	return (DMA_TypeDef *)config->base;
+}
+
+static inline DMA_TypeDef *dma_wch_ext(const struct dma_wch_config *config)
+{
+	return (DMA_TypeDef *)(config->base + DMA_WCH_EXT_OFFSET(config->num_channels));
+}
+
+static inline struct dma_wch_chan_regs *dma_wch_chan(const struct dma_wch_config *config,
+						     uint32_t ch)
+{
+	return (struct dma_wch_chan_regs *)(config->base + DMA_WCH_CHAN_OFFSET(ch));
+}
 
 struct dma_wch_channel {
 	void *user_data;
@@ -52,25 +72,23 @@ struct dma_wch_data {
 static uint8_t dma_wch_get_ip(const struct device *dev, uint32_t chan)
 {
 	const struct dma_wch_config *config = dev->config;
-	struct dma_wch_regs *regs = config->regs;
 	uint32_t intfr;
 
 	if (chan >= DMA_WCH_MAX_CHAN_BASE) {
 		chan -= DMA_WCH_MAX_CHAN_BASE;
-		intfr = regs->ext.INTFR;
+		intfr = dma_wch_ext(config)->INTFR;
 		return (intfr >> DMA_WCH_IF_OFF(chan)) & DMA_WCH_AIF;
 	}
 
-	intfr = regs->base.INTFR;
+	intfr = dma_wch_base(config)->INTFR;
 	return (intfr >> DMA_WCH_IF_OFF(chan)) & DMA_WCH_AIF;
 }
 
 static bool dma_wch_busy(const struct device *dev, uint32_t ch)
 {
 	const struct dma_wch_config *config = dev->config;
-	struct dma_wch_regs *regs = config->regs;
 
-	return (regs->channels[ch].CFGR & DMA_CFGR1_EN) > 0 &&
+	return (dma_wch_chan(config, ch)->CFGR & DMA_CFGR1_EN) > 0 &&
 	       !(dma_wch_get_ip(dev, ch) & DMA_TCIF1);
 }
 
@@ -109,7 +127,6 @@ static int dma_wch_config(const struct device *dev, uint32_t ch, struct dma_conf
 {
 	const struct dma_wch_config *config = dev->config;
 	struct dma_wch_data *data = dev->data;
-	struct dma_wch_regs *regs = config->regs;
 	unsigned int key;
 	int ret = 0;
 
@@ -209,18 +226,19 @@ static int dma_wch_config(const struct device *dev, uint32_t ch, struct dma_conf
 	data->channels[ch].user_data = dma_cfg->user_data;
 	data->channels[ch].dma_cb = dma_cfg->dma_callback;
 
-	regs->channels[ch].CFGR = 0;
+	dma_wch_chan(config, ch)->CFGR = 0;
 
 	if (ch < DMA_WCH_MAX_CHAN_BASE) {
-		regs->base.INTFCR = DMA_WCH_AIF << DMA_WCH_IF_OFF(ch);
+		dma_wch_base(config)->INTFCR = DMA_WCH_AIF << DMA_WCH_IF_OFF(ch);
 	} else {
-		regs->ext.INTFCR = DMA_WCH_AIF << DMA_WCH_IF_OFF(ch - DMA_WCH_MAX_CHAN_BASE);
+		dma_wch_ext(config)->INTFCR = DMA_WCH_AIF
+					      << DMA_WCH_IF_OFF(ch - DMA_WCH_MAX_CHAN_BASE);
 	}
 
-	regs->channels[ch].PADDR = paddr;
-	regs->channels[ch].MADDR = maddr;
-	regs->channels[ch].CNTR = cntr;
-	regs->channels[ch].CFGR = cfgr;
+	dma_wch_chan(config, ch)->PADDR = paddr;
+	dma_wch_chan(config, ch)->MADDR = maddr;
+	dma_wch_chan(config, ch)->CNTR = cntr;
+	dma_wch_chan(config, ch)->CFGR = cfgr;
 end:
 	irq_unlock(key);
 	return ret;
@@ -235,7 +253,6 @@ static int dma_wch_reload(const struct device *dev, uint32_t ch, uint32_t src, u
 #endif
 {
 	const struct dma_wch_config *config = dev->config;
-	struct dma_wch_regs *regs = config->regs;
 	uint32_t maddr, paddr;
 	int ret = 0;
 	unsigned int key;
@@ -251,7 +268,7 @@ static int dma_wch_reload(const struct device *dev, uint32_t ch, uint32_t src, u
 		goto end;
 	}
 
-	if (regs->channels[ch].CFGR & DMA_CFGR1_DIR) {
+	if (dma_wch_chan(config, ch)->CFGR & DMA_CFGR1_DIR) {
 		maddr = src;
 		paddr = dst;
 	} else {
@@ -259,9 +276,9 @@ static int dma_wch_reload(const struct device *dev, uint32_t ch, uint32_t src, u
 		paddr = src;
 	}
 
-	regs->channels[ch].MADDR = maddr;
-	regs->channels[ch].PADDR = paddr;
-	regs->channels[ch].CNTR = size;
+	dma_wch_chan(config, ch)->MADDR = maddr;
+	dma_wch_chan(config, ch)->PADDR = paddr;
+	dma_wch_chan(config, ch)->CNTR = size;
 end:
 	irq_unlock(key);
 	return ret;
@@ -270,7 +287,6 @@ end:
 static int dma_wch_start(const struct device *dev, uint32_t ch)
 {
 	const struct dma_wch_config *config = dev->config;
-	struct dma_wch_regs *regs = config->regs;
 	unsigned int key;
 
 	if (config->num_channels <= ch) {
@@ -278,7 +294,7 @@ static int dma_wch_start(const struct device *dev, uint32_t ch)
 	}
 
 	key = irq_lock();
-	regs->channels[ch].CFGR |= DMA_CFGR1_EN;
+	dma_wch_chan(config, ch)->CFGR |= DMA_CFGR1_EN;
 	irq_unlock(key);
 
 	return 0;
@@ -287,7 +303,6 @@ static int dma_wch_start(const struct device *dev, uint32_t ch)
 static int dma_wch_stop(const struct device *dev, uint32_t ch)
 {
 	const struct dma_wch_config *config = dev->config;
-	struct dma_wch_regs *regs = config->regs;
 	unsigned int key;
 
 	if (config->num_channels <= ch) {
@@ -295,7 +310,7 @@ static int dma_wch_stop(const struct device *dev, uint32_t ch)
 	}
 
 	key = irq_lock();
-	regs->channels[ch].CFGR &= ~DMA_CFGR1_EN;
+	dma_wch_chan(config, ch)->CFGR &= ~DMA_CFGR1_EN;
 	irq_unlock(key);
 
 	return 0;
@@ -304,7 +319,6 @@ static int dma_wch_stop(const struct device *dev, uint32_t ch)
 static int dma_wch_resume(const struct device *dev, uint32_t ch)
 {
 	const struct dma_wch_config *config = dev->config;
-	struct dma_wch_regs *regs = config->regs;
 	int ret = 0;
 	unsigned int key;
 
@@ -314,12 +328,12 @@ static int dma_wch_resume(const struct device *dev, uint32_t ch)
 
 	key = irq_lock();
 
-	if (regs->channels[ch].CFGR & DMA_CFGR1_EN) {
+	if (dma_wch_chan(config, ch)->CFGR & DMA_CFGR1_EN) {
 		ret = -EINVAL;
 		goto end;
 	}
 
-	regs->channels[ch].CFGR |= DMA_CFGR1_EN;
+	dma_wch_chan(config, ch)->CFGR |= DMA_CFGR1_EN;
 end:
 	irq_unlock(key);
 	return ret;
@@ -328,7 +342,6 @@ end:
 static int dma_wch_suspend(const struct device *dev, uint32_t ch)
 {
 	const struct dma_wch_config *config = dev->config;
-	struct dma_wch_regs *regs = config->regs;
 	int ret = 0;
 	unsigned int key;
 
@@ -338,12 +351,12 @@ static int dma_wch_suspend(const struct device *dev, uint32_t ch)
 
 	key = irq_lock();
 
-	if (!(regs->channels[ch].CFGR & DMA_CFGR1_EN)) {
+	if (!(dma_wch_chan(config, ch)->CFGR & DMA_CFGR1_EN)) {
 		ret = -EINVAL;
 		goto end;
 	}
 
-	regs->channels[ch].CFGR &= ~DMA_CFGR1_EN;
+	dma_wch_chan(config, ch)->CFGR &= ~DMA_CFGR1_EN;
 end:
 	irq_unlock(key);
 	return ret;
@@ -352,7 +365,6 @@ end:
 static int dma_wch_get_status(const struct device *dev, uint32_t ch, struct dma_status *status)
 {
 	const struct dma_wch_config *config = dev->config;
-	struct dma_wch_regs *regs = config->regs;
 	uint32_t cfgr;
 	unsigned int key;
 
@@ -361,7 +373,7 @@ static int dma_wch_get_status(const struct device *dev, uint32_t ch, struct dma_
 	}
 
 	key = irq_lock();
-	cfgr = regs->channels[ch].CFGR;
+	cfgr = dma_wch_chan(config, ch)->CFGR;
 
 	status->busy = dma_wch_busy(dev, ch);
 	if (cfgr & DMA_CFGR1_MEM2MEM) {
@@ -372,13 +384,13 @@ static int dma_wch_get_status(const struct device *dev, uint32_t ch, struct dma_
 		status->dir = PERIPHERAL_TO_MEMORY;
 	}
 
-	status->pending_length = regs->channels[ch].CNTR;
+	status->pending_length = dma_wch_chan(config, ch)->CNTR;
 	if (cfgr & DMA_CFGR1_DIR) {
-		status->read_position = regs->channels[ch].MADDR;
-		status->write_position = regs->channels[ch].PADDR;
+		status->read_position = dma_wch_chan(config, ch)->MADDR;
+		status->write_position = dma_wch_chan(config, ch)->PADDR;
 	} else {
-		status->read_position = regs->channels[ch].PADDR;
-		status->write_position = regs->channels[ch].MADDR;
+		status->read_position = dma_wch_chan(config, ch)->PADDR;
+		status->write_position = dma_wch_chan(config, ch)->MADDR;
 	}
 	irq_unlock(key);
 	return 0;
@@ -425,14 +437,13 @@ static void dma_wch_handle_callback(const struct device *dev, uint32_t ch, uint8
 static void dma_wch_isr(const struct device *dev, uint32_t chan)
 {
 	const struct dma_wch_config *config = dev->config;
-	struct dma_wch_regs *regs = config->regs;
-	uint32_t intfr = regs->base.INTFR;
+	uint32_t intfr = dma_wch_base(config)->INTFR;
 
 	intfr &= (DMA_WCH_AIF << DMA_WCH_IF_OFF(chan));
 	if (intfr & DMA_TCIF1 << DMA_WCH_IF_OFF(chan)) {
-		regs->channels[chan].CFGR &= ~DMA_CFGR1_EN;
+		dma_wch_chan(config, chan)->CFGR &= ~DMA_CFGR1_EN;
 	}
-	regs->base.INTFCR = intfr;
+	dma_wch_base(config)->INTFCR = intfr;
 
 	dma_wch_handle_callback(dev, chan, intfr >> DMA_WCH_IF_OFF(chan));
 }
@@ -440,12 +451,14 @@ static void dma_wch_isr(const struct device *dev, uint32_t chan)
 static void dma_wch_isr_ext(const struct device *dev, uint32_t chan)
 {
 	const struct dma_wch_config *config = dev->config;
-	struct dma_wch_regs *regs = config->regs;
 	uint32_t chan_idx = chan - DMA_WCH_MAX_CHAN_BASE;
-	uint32_t intfr = regs->ext.INTFR;
+	uint32_t intfr = dma_wch_ext(config)->INTFR;
 
 	intfr &= (DMA_WCH_AIF << DMA_WCH_IF_OFF(chan_idx));
-	regs->ext.INTFCR = intfr;
+	if (intfr & DMA_TCIF1 << DMA_WCH_IF_OFF(chan_idx)) {
+		dma_wch_chan(config, chan)->CFGR &= ~DMA_CFGR1_EN;
+	}
+	dma_wch_ext(config)->INTFCR = intfr;
 
 	dma_wch_handle_callback(dev, chan, intfr >> DMA_WCH_IF_OFF(chan_idx));
 }
@@ -486,7 +499,7 @@ LISTIFY(DMA_WCH_MAX_CHAN, GENERATE_ISR, ())
 		CONFIGURE_ALL_IRQS(idx, DT_NUM_IRQS(DT_DRV_INST(idx)));                            \
 	}                                                                                          \
 	static const struct dma_wch_config dma_wch##idx##_config = {                               \
-		.regs = (struct dma_wch_regs *)DT_INST_REG_ADDR(idx),                              \
+		.base = DT_INST_REG_ADDR(idx),                                                     \
 		.num_channels = DT_INST_PROP(idx, dma_channels),                                   \
 		.clock_dev = DEVICE_DT_GET(DT_INST_CLOCKS_CTLR(idx)),                              \
 		.clock_id = DT_INST_CLOCKS_CELL(idx, id),                                          \
