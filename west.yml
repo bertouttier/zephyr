@@ -279,7 +279,8 @@ manifest:
       groups:
         - hal
     - name: hal_wch
-      revision: fbfabfc590e86b74af873bd26d3b4433a0ffb9e9
+      url: https://github.com/bertouttier/hal_wch
+      revision: 847cb3735a09ba5d28524f351dc499532bd21666
       path: modules/hal/wch
       groups:
         - hal
