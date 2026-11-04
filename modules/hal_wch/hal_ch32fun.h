@@ -60,6 +60,11 @@
 #include <ch32fun.h>
 #endif /* defined(CONFIG_SOC_SERIES_QINGKE_V4F) */
 
+#if defined(CONFIG_SOC_SERIES_QINGKE_V3V)
+#define CH32V4x7 1
+#include <ch32fun.h>
+#endif /* defined(CONFIG_SOC_SERIES_QINGKE_V3V) */
+
 #if defined(CONFIG_SOC_SERIES_CH32H41X)
 #define CH32H41x 1
 #include <ch32fun.h>
