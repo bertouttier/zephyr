@@ -27,6 +27,13 @@
 #define WCH_RCC_SRC_IS_H41X_PLL DT_NODE_HAS_COMPAT(DT_INST_CLOCKS_CTLR(0), wch_ch32h41x_pll_clock)
 
 /*
+ * The CH32V4X7 PLL output feeds SYSCLK through a SYSPLL mux/divider, and the
+ * CPU runs from HCLK (SYSCLK / HPRE). Its PLL multiplier encoding and bring-up
+ * sequence differ from the CH32V20x/30x, so it has its own path as well.
+ */
+#define WCH_RCC_SRC_IS_V4X7_PLL DT_NODE_HAS_COMPAT(DT_INST_CLOCKS_CTLR(0), wch_ch32v4x7_pll_clock)
+
+/*
  * The CH32H41X RCC keeps the CH32V20x/30x clock-enable register ordering (AHB,
  * then APB2, then APB1) but names them HBPCENR / HB2PCENR / HB1PCENR. Alias the
  * first clock-enable register so the shared offset arithmetic below keeps working.
@@ -41,6 +48,93 @@
 #define WCH_RCC_CLOCK_ID_BIT(id)    ((id) & 0x1F)
 #define WCH_RCC_PLLMUL_VAL(mul)     (((mul) << 0x12) & RCC_PLLMULL)
 #define WCH_RCC_SYSCLK              DT_PROP(DT_NODELABEL(cpu0), clock_frequency)
+
+#if WCH_RCC_SRC_IS_V4X7_PLL
+#define WCH_V4X7_PLL_NODE       DT_INST_CLOCKS_CTLR(0)
+#define WCH_V4X7_PLL_IN_NODE    DT_CLOCKS_CTLR(WCH_V4X7_PLL_NODE)
+#define WCH_V4X7_PLL_SRC_IS_HSE DT_NODE_HAS_COMPAT(WCH_V4X7_PLL_IN_NODE, wch_ch32v00x_hse_clock)
+#define WCH_V4X7_PLL_MUL        DT_PROP(WCH_V4X7_PLL_NODE, mul)
+#define WCH_V4X7_SYSPLL_DIV     DT_PROP(WCH_V4X7_PLL_NODE, sysclk_div)
+#define WCH_V4X7_HCLK_DIV       DT_PROP(WCH_V4X7_PLL_NODE, hclk_div)
+#define WCH_V4X7_SYSCLK                                                                            \
+	((uint64_t)DT_PROP(WCH_V4X7_PLL_IN_NODE, clock_frequency) * WCH_V4X7_PLL_MUL /             \
+	 WCH_V4X7_SYSPLL_DIV)
+#define WCH_V4X7_HCLK (WCH_V4X7_SYSCLK / WCH_V4X7_HCLK_DIV)
+
+BUILD_ASSERT(WCH_V4X7_SYSCLK <= 480000000ULL, "CH32V4X7 SYSCLK must not exceed 480 MHz");
+BUILD_ASSERT(WCH_V4X7_HCLK == WCH_RCC_SYSCLK,
+	     "CH32V4X7 PLL settings do not produce the cpu0 clock-frequency (HCLK)");
+
+/* CFGR0.PLLMULL index for an integer multiplier (see the CH32V4x7 reference manual). */
+#define WCH_V4X7_PLLMUL_IDX(m)                                                                     \
+	(((m) <= 12)   ? ((m) - 8)                                                                 \
+	 : ((m) <= 20) ? (4 + 2 * ((m) - 12))                                                      \
+	 : ((m) <= 22) ? (m)                                                                       \
+		       : (23 + ((m) - 24) / 2))
+
+/* CFGR0.HPRE encoding for the HCLK divider. */
+#define WCH_V4X7_HPRE_VAL(d)                                                                       \
+	(((d) == 1) ? 0x0 : ((d) <= 16) ? (0x8 + LOG2CEIL(d) - 1) : (0xC + LOG2CEIL(d) - 6))
+
+/*
+ * Flash access clock divider. The WCH reference settings use /1 up to
+ * 120 MHz SYSCLK (60 MHz HCLK), /2 up to 400 MHz SYSCLK (200 MHz HCLK) and /4
+ * above; pick the most conservative of the SYSCLK- and HCLK-based limits.
+ */
+#define WCH_V4X7_FLASH_SCKMOD                                                                      \
+	(((WCH_V4X7_SYSCLK > 400000000ULL) || (WCH_V4X7_HCLK > 200000000ULL))                      \
+		 ? FLASH_CTLR_SCKMOD_Div4                                                          \
+	 : ((WCH_V4X7_SYSCLK > 120000000ULL) || (WCH_V4X7_HCLK > 60000000ULL))                     \
+		 ? FLASH_CTLR_SCKMOD_Div2                                                          \
+		 : FLASH_CTLR_SCKMOD_Div1)
+
+static void clock_control_wch_v4x7_init(void)
+{
+	/* Run from the HSI while the PLL is reconfigured. */
+	RCC->CTLR |= RCC_HSION;
+	while ((RCC->CTLR & RCC_HSIRDY) == 0) {
+	}
+	RCC->CFGR0 = (RCC->CFGR0 & ~RCC_SW) | RCC_SW_HSI;
+	while ((RCC->CFGR0 & RCC_SWS) != RCC_SWS_HSI) {
+	}
+	RCC->CFGR2 &= ~RCC_SYSPLL_GATE;
+	RCC->CTLR &= ~RCC_PLLON;
+
+	if (WCH_V4X7_PLL_SRC_IS_HSE) {
+		RCC->CTLR |= RCC_HSEON;
+		while ((RCC->CTLR & RCC_HSERDY) == 0) {
+		}
+	}
+
+	/* HCLK = SYSCLK / hclk-div, PCLK1 = PCLK2 = HCLK. */
+	RCC->CFGR0 = (RCC->CFGR0 & ~(RCC_HPRE | RCC_PPRE1 | RCC_PPRE2 | RCC_PLLSRC | RCC_PLLMULL)) |
+		     (WCH_V4X7_HPRE_VAL(WCH_V4X7_HCLK_DIV) << 4) |
+		     (WCH_V4X7_PLL_SRC_IS_HSE ? RCC_PLLSRC_HSE : RCC_PLLSRC_HSI) |
+		     ((uint32_t)WCH_V4X7_PLLMUL_IDX(WCH_V4X7_PLL_MUL) << 17);
+
+	RCC->CTLR |= RCC_PLLON;
+	while ((RCC->CTLR & RCC_PLLRDY) == 0) {
+	}
+
+	RCC->CFGR2 = (RCC->CFGR2 & ~(RCC_SYSPLLSRC | RCC_SYSPLLDIV)) | RCC_SYSPLLSRC_PLL |
+		     ((WCH_V4X7_SYSPLL_DIV - 1) << 8);
+	while ((RCC->CFGR2 & RCC_SYSPLLSRC) != RCC_SYSPLLSRC_PLL) {
+	}
+
+	/* The flash clock divider must be set before SYSCLK is raised. */
+	FLASH->KEYR = FLASH_KEY1;
+	FLASH->KEYR = FLASH_KEY2;
+	FLASH->MODEKEYR = FLASH_KEY1;
+	FLASH->MODEKEYR = FLASH_KEY2;
+	FLASH->CTLR = (FLASH->CTLR & ~FLASH_CTLR_SCKMOD) | WCH_V4X7_FLASH_SCKMOD;
+	FLASH->CTLR |= FLASH_CTLR_LOCK | FLASH_CTLR_FAST_LOCK;
+
+	RCC->CFGR2 |= RCC_SYSPLL_GATE;
+	RCC->CFGR0 = (RCC->CFGR0 & ~RCC_SW) | RCC_SW_PLL;
+	while ((RCC->CFGR0 & RCC_SWS) != RCC_SWS_PLL) {
+	}
+}
+#endif /* WCH_RCC_SRC_IS_V4X7_PLL */
 
 #if WCH_RCC_SRC_IS_H41X_PLL
 /*
@@ -119,6 +213,13 @@ static int clock_control_wch_rcc_get_rate(const struct device *dev, clock_contro
 	}
 
 	*rate = ahbclk;
+	return 0;
+#endif
+
+#if WCH_RCC_SRC_IS_V4X7_PLL
+	/* The CPU clock is HCLK already, and the APB buses run undivided. */
+	ARG_UNUSED(cfgr0);
+	*rate = sysclk;
 	return 0;
 #endif
 
@@ -255,6 +356,19 @@ static int clock_control_wch_rcc_init(const struct device *dev)
 	return 0;
 #endif
 
+#if WCH_RCC_SRC_IS_V4X7_PLL
+	clock_control_wch_v4x7_init();
+
+	RCC->RSTSCKR |= RCC_LSION;
+	while ((RCC->RSTSCKR & RCC_LSIRDY) == 0) {
+	}
+
+	RCC->CTLR |= RCC_CSSON;
+	RCC->INTR = RCC_CSSC | RCC_HSERDYC | RCC_LSIRDYC;
+
+	return 0;
+#endif
+
 	if (IS_ENABLED(CONFIG_DT_HAS_WCH_CH32V00X_PLL_CLOCK_ENABLED) ||
 	    IS_ENABLED(CONFIG_DT_HAS_WCH_CH32V20X_30X_PLL_CLOCK_ENABLED)) {
 		/* Disable the PLL before potentially changing the input clocks. */
@@ -294,7 +408,7 @@ static int clock_control_wch_rcc_init(const struct device *dev)
 		} else if (IS_ENABLED(WCH_RCC_PLL_SRC_IS_HSI)) {
 			RCC->CFGR0 &= ~RCC_PLLSRC;
 		}
-#if defined(RCC_PLLMULL)
+#if defined(RCC_PLLMULL) && defined(CONFIG_DT_HAS_WCH_CH32V20X_30X_PLL_CLOCK_ENABLED)
 		const struct clock_control_wch_rcc_config *config = dev->config;
 		uint8_t pllmul = 0x0; /* Default Reset Value */
 

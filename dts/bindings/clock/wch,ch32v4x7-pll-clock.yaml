@@ -1,0 +1,41 @@
+# Copyright (c) 2026 Bert Outtier
+# SPDX-License-Identifier: Apache-2.0
+
+description: |
+  WCH CH32V4x7 system PLL.
+
+  The PLL multiplies its input (HSE or HSI) by "mul". The PLL output is
+  divided by "sysclk-div" to form SYSCLK, and SYSCLK is divided by
+  "hclk-div" to form HCLK, which clocks the CPU and the peripheral buses.
+  HCLK must match the CPU node's clock-frequency.
+
+compatible: "wch,ch32v4x7-pll-clock"
+
+include: [clock-controller.yaml, base.yaml]
+
+properties:
+  "#clock-cells":
+    const: 0
+
+  clocks:
+    type: phandle-array
+    required: true
+
+  mul:
+    type: int
+    required: true
+    description: PLL multiplication factor (integer factors only).
+    enum: [8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22,
+           24, 26, 28, 30, 32, 34, 36, 38, 40]
+
+  sysclk-div:
+    type: int
+    default: 1
+    description: SYSPLL divider (PLL output to SYSCLK).
+    enum: [1, 2, 3, 4, 5, 6, 7, 8]
+
+  hclk-div:
+    type: int
+    default: 2
+    description: HB (AHB) prescaler (SYSCLK to HCLK).
+    enum: [1, 2, 4, 8, 16, 64, 128, 256, 512]
